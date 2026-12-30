@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# C compiler for user-space programs that run on the board (aarch64):
+#   tools/board-cc -O2 -o out prog.c      (inside `nix develop`)
+#
+# clang + lld against a sysroot with a static libc: BOARD_SYSROOT and
+# BOARD_TARGET, from the environment or work/board/env (tools/board.env.example).
+# Statically linked, so the result does not depend on what the board's image
+# happens to ship.
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+[[ -n ${BOARD_SYSROOT:-} || ! -f $here/work/board/env ]] || . "$here/work/board/env"
+sysroot=${BOARD_SYSROOT:-}
+[[ -f $sysroot/usr/lib/libc.a ]] || { echo "BOARD_SYSROOT: no static libc at \"$sysroot\"" >&2; exit 1; }
+exec clang --target="${BOARD_TARGET:-aarch64-linux-musl}" --sysroot="$sysroot" \
+    -Wno-unused-command-line-argument -fuse-ld=lld -static "$@"

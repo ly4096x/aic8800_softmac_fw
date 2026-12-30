@@ -1,0 +1,56 @@
+diff -ruN a/aic8800_fdrv/rwnx_cmds.h b/aic8800_fdrv/rwnx_cmds.h
+--- a/aic8800_fdrv/rwnx_cmds.h
++++ b/aic8800_fdrv/rwnx_cmds.h
+@@ -24,9 +24,15 @@
+ #ifdef AICWF_USB_SUPPORT
+ #define RWNX_80211_CMD_TIMEOUT_MS    2000//300
+ #else
++#ifdef CONFIG_AIC_SMAC
++/* the longest there is, the calibration, takes half a second; how soon a
++ * firmware that has stopped is noticed hangs on this (aic_smac.c) */
++#define RWNX_80211_CMD_TIMEOUT_MS    2000
++#else
+ #define RWNX_80211_CMD_TIMEOUT_MS    6000//500//300
+ #endif
+ #endif
++#endif
+ 
+ #define RWNX_CMD_FLAG_NONBLOCK      BIT(0)
+ #define RWNX_CMD_FLAG_REQ_CFM       BIT(1)
+diff -ruN a/aic8800_fdrv/rwnx_msg_tx.c b/aic8800_fdrv/rwnx_msg_tx.c
+--- a/aic8800_fdrv/rwnx_msg_tx.c
++++ b/aic8800_fdrv/rwnx_msg_tx.c
+@@ -328,9 +328,19 @@
+ 		rwnx_msg_free(rwnx_hw, msg_params);
+ 		sdio_err("bus is down\n");
+ 		rwnx_wakeup_unlock(rwnx_hw->ws_tx);
++#ifdef CONFIG_AIC_SMAC
++		return -ENODEV;
++#endif
+ 		return 0;
+ 	}
+ #endif
++#ifdef CONFIG_AIC_SMAC
++	if (rwnx_hw->cmd_mgr->state != RWNX_CMD_MGR_STATE_INITED) {
++		rwnx_msg_free(rwnx_hw, msg_params);	/* it has been said that it is gone */
++		rwnx_wakeup_unlock(rwnx_hw->ws_tx);
++		return -EPIPE;
++	}
++#endif
+ 
+ 	msg = container_of((void *)msg_params, struct lmac_msg, param);
+ 
+@@ -406,6 +416,13 @@
+ 		rwnx_cmd_free(cmd);//kfree(cmd);
+ 
+ 	rwnx_wakeup_unlock(rwnx_hw->ws_tx);
++#ifdef CONFIG_AIC_SMAC
++	/* The queue says 0 after a time-out, too, and this function whatever
++	 * happened. (cmd is somebody else's by now, so not cmd->result.) */
++	if (reqcfm && !ret && rwnx_hw->cmd_mgr->state != RWNX_CMD_MGR_STATE_INITED)
++		ret = -ETIMEDOUT;
++	return ret;
++#endif
+ 	return 0;
+ }
+ 

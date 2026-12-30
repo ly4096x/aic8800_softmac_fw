@@ -1,0 +1,26 @@
+diff -ruN a/aic8800_fdrv/aicwf_txrxif.c b/aic8800_fdrv/aicwf_txrxif.c
+--- a/aic8800_fdrv/aicwf_txrxif.c
++++ b/aic8800_fdrv/aicwf_txrxif.c
+@@ -366,6 +366,11 @@
+ 		aicwf_prealloc_rxbuff_free(buffer, &rx_priv->rxbuff_lock);
+ 
+ 		atomic_dec(&rx_priv->rx_cnt);
++#ifdef CONFIG_AIC_SMAC
++		/* everything the chip handed over in this read is with aic_smac_rx() */
++		if (rx_priv->sdiodev->rwnx_hw)
++			aic_smac_rx_done(rx_priv->sdiodev->rwnx_hw);
++#endif
+ 	}
+ 
+ 	#else
+diff -ruN a/aic8800_fdrv/rwnx_defs.h b/aic8800_fdrv/rwnx_defs.h
+--- a/aic8800_fdrv/rwnx_defs.h
++++ b/aic8800_fdrv/rwnx_defs.h
+@@ -872,6 +872,7 @@
+ int aic_smac_register(struct rwnx_hw *rwnx_hw, const u8 *mac_addr);
+ void aic_smac_unregister(struct rwnx_hw *rwnx_hw);
+ void aic_smac_rx(struct rwnx_hw *rwnx_hw, struct sk_buff *skb);
++void aic_smac_rx_done(struct rwnx_hw *rwnx_hw);
+ void aic_smac_tx_cfm(struct rwnx_hw *rwnx_hw, u32 used_idx, u32 status);
+ void aic_smac_tx_room(struct rwnx_hw *rwnx_hw);
+ int aic_smac_msg_ind(struct rwnx_hw *rwnx_hw, struct rwnx_cmd *cmd,

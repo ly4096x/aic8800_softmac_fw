@@ -1,0 +1,131 @@
+diff -ruN a/aic8800_fdrv/aicwf_sdio.c b/aic8800_fdrv/aicwf_sdio.c
+--- a/aic8800_fdrv/aicwf_sdio.c
++++ b/aic8800_fdrv/aicwf_sdio.c
+@@ -103,6 +103,53 @@
+ }
+ #endif
+ 
++#ifdef CONFIG_AIC_SMAC
++/*
++ * The bus goes to whoever asks first when it is given back. While much is
++ * received that was the reader, with more to read, time after time, and the TX
++ * thread waited 40 ms to ask for room in the chip. So it says that it
++ * waits, and the reader lets it go first between two reads.
++ */
++static void aicwf_sdio_tx_claim(struct aic_sdio_dev *sdiodev)
++{
++	WRITE_ONCE(sdiodev->tx_wants_bus, true);
++	sdio_claim_host(sdiodev->func);
++	WRITE_ONCE(sdiodev->tx_wants_bus, false);
++}
++
++/* The reader's side: it has the bus, once, and has it again afterwards. (A
++ * TX thread that reads by itself does not wait, and nothing happens.) */
++static void aicwf_sdio_hand_over(struct aic_sdio_dev *sdiodev)
++{
++	int i;
++
++	if (!READ_ONCE(sdiodev->tx_wants_bus))
++		return;
++	sdiodev->handing_over = true;
++	sdio_release_host(sdiodev->func);
++	/* (it sleeps in the claim and is woken by the release; a millisecond at most) */
++	for (i = 0; i < 50 && READ_ONCE(sdiodev->tx_wants_bus); i++)
++		usleep_range(10, 30);
++	sdio_claim_host(sdiodev->func);
++	sdiodev->handing_over = false;
++}
++
++/* The bus for one who takes the interrupt away: who has it then may be sure that
++ * the reader is not on its way back to it. */
++static void aicwf_sdio_claim_no_reader(struct aic_sdio_dev *sdiodev)
++{
++	sdio_claim_host(sdiodev->func);
++	while (sdiodev->handing_over) {
++		sdio_release_host(sdiodev->func);
++		usleep_range(50, 100);
++		sdio_claim_host(sdiodev->func);
++	}
++}
++#else
++#define aicwf_sdio_tx_claim(sdiodev)		sdio_claim_host((sdiodev)->func)
++#define aicwf_sdio_claim_no_reader(sdiodev)	sdio_claim_host((sdiodev)->func)
++#endif
++
+ int aicwf_sdio_readb(struct aic_sdio_dev *sdiodev, uint regaddr, u8 *val)
+ {
+ 	int ret;
+@@ -367,12 +414,19 @@
+ /* So many reads in a row, and no more waiting for the RX thread: the rest is
+  * better kept in the chip, which stops the sender when it is full. */
+ #define SMAC_BUS_READS		8
++/* ... and while something waits to be sent */
++#define SMAC_BUS_READS_TX	2
+ 
+ static bool aicwf_sdio_rx_room(struct aic_sdio_dev *sdiodev)
+ {
+ 	return atomic_read(&sdiodev->rx_priv->rx_cnt) < SMAC_BUS_READS;
+ }
+ 
++static int aicwf_sdio_rx_reads(struct aic_sdio_dev *sdiodev)
++{
++	return atomic_read(&sdiodev->tx_priv->tx_pktcnt) > 0 ? SMAC_BUS_READS_TX : SMAC_BUS_READS;
++}
++
+ static void aicwf_sdio_tx_look(struct aic_sdio_dev *sdiodev)
+ {
+ 	if (sdiodev->bus_if->state == BUS_DOWN_ST || !aicwf_sdio_rx_room(sdiodev))
+@@ -391,7 +445,9 @@
+ 
+ 
+     while (true) {
++        aicwf_sdio_tx_claim(sdiodev);
+         ret = aicwf_sdio_readb(sdiodev, sdiodev->sdio_reg.flow_ctrl_reg, &fc_reg);
++        sdio_release_host(sdiodev->func);
+         if (ret) {
+             return -1;
+         }
+@@ -434,7 +490,7 @@
+ {
+ 	int ret = 0;
+ 
+-	sdio_claim_host(sdiodev->func);
++	aicwf_sdio_tx_claim(sdiodev);
+ 	ret = sdio_writesb(sdiodev->func, sdiodev->sdio_reg.wr_fifo_addr, buf, count);
+ 	sdio_release_host(sdiodev->func);
+ 
+@@ -3048,7 +3104,8 @@
+             complete(&bus_if->busrx_trgg);
+         }
+ #ifdef CONFIG_AIC_SMAC
+-        if (pkt && ++reads < SMAC_BUS_READS && aicwf_sdio_rx_room(sdiodev))
++        aicwf_sdio_hand_over(sdiodev);
++        if (pkt && ++reads < aicwf_sdio_rx_reads(sdiodev) && aicwf_sdio_rx_room(sdiodev))
+             goto again;
+ #endif
+     }
+@@ -3109,7 +3166,7 @@
+ 		sdio_release_host(sdiodev->func);
+ 	}
+ #else
+-	sdio_claim_host(sdiodev->func);
++	aicwf_sdio_claim_no_reader(sdiodev);
+ 	//disable sdio interrupt
+ 	ret = aicwf_sdio_writeb(sdiodev, sdiodev->sdio_reg.intr_config_reg, 0x0);
+ 	if (ret < 0) {
+diff -ruN a/aic8800_fdrv/aicwf_sdio.h b/aic8800_fdrv/aicwf_sdio.h
+--- a/aic8800_fdrv/aicwf_sdio.h
++++ b/aic8800_fdrv/aicwf_sdio.h
+@@ -174,6 +174,12 @@
+ 	u8_l cur_stat;	  //0--normal temp, 1/2--buffering temp
+ #endif
+ 
++#ifdef CONFIG_AIC_SMAC
++	/* the TX thread waits for the bus; the reader has given it back for that, and
++	 * comes again (written with the bus claimed) */
++	bool tx_wants_bus;
++	bool handing_over;
++#endif
+ };
+ 
+ #ifdef CONFIG_TEMP_CONTROL

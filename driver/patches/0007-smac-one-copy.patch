@@ -1,0 +1,20 @@
+diff -ruN a/aic8800_fdrv/aicwf_sdio.c b/aic8800_fdrv/aicwf_sdio.c
+--- a/aic8800_fdrv/aicwf_sdio.c
++++ b/aic8800_fdrv/aicwf_sdio.c
+@@ -2330,7 +2330,16 @@
+ 	//payload
+ 	memcpy(tx_priv->tail, (u8 *)(long)&txhdr->sw_hdr->desc, sizeof(struct txdesc_api));
+ 	tx_priv->tail += sizeof(struct txdesc_api); //hostdesc
++#ifdef CONFIG_AIC_SMAC
++	/* SoftMAC hands on mac80211's own packet: its payload may be in pieces, and its
++	 * checksum is made here, while it is copied (aic_smac.c, netdev_features) */
++	headroom = txhdr->sw_hdr->headroom;
++	skb_pull(pkt, headroom);
++	skb_copy_and_csum_dev(pkt, tx_priv->tail);
++	skb_push(pkt, headroom);
++#else
+ 	memcpy(tx_priv->tail, (u8 *)((u8 *)txhdr + txhdr->sw_hdr->headroom), pkt->len-txhdr->sw_hdr->headroom);
++#endif
+ 	tx_priv->tail += (pkt->len - txhdr->sw_hdr->headroom);
+ 
+ 	//word alignment

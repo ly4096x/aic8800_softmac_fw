@@ -1,0 +1,26 @@
+diff -ruN a/aic8800_fdrv/aicwf_sdio.c b/aic8800_fdrv/aicwf_sdio.c
+--- a/aic8800_fdrv/aicwf_sdio.c
++++ b/aic8800_fdrv/aicwf_sdio.c
+@@ -2159,6 +2159,11 @@
+ 		//atomic_dec(&sdiodev->tx_priv->tx_pktcnt);
+ 		spin_unlock_bh(&sdiodev->tx_priv->txqlock);
+ 
++#ifdef CONFIG_AIC_SMAC
++		/* SoftMAC stops mac80211's queues when enough waits here */
++		aic_smac_tx_room(sdiodev->rwnx_hw);
++#endif
++
+ #ifdef CONFIG_TX_NETIF_FLOWCTRL
+ 		spin_lock_irqsave(&sdiodev->tx_flow_lock, flags);
+ 		if (atomic_read(&sdiodev->tx_priv->tx_pktcnt) < tx_fc_low_water) {
+diff -ruN a/aic8800_fdrv/rwnx_defs.h b/aic8800_fdrv/rwnx_defs.h
+--- a/aic8800_fdrv/rwnx_defs.h
++++ b/aic8800_fdrv/rwnx_defs.h
+@@ -873,6 +873,7 @@
+ void aic_smac_unregister(struct rwnx_hw *rwnx_hw);
+ void aic_smac_rx(struct rwnx_hw *rwnx_hw, struct sk_buff *skb);
+ void aic_smac_tx_cfm(struct rwnx_hw *rwnx_hw, u32 used_idx, u32 status);
++void aic_smac_tx_room(struct rwnx_hw *rwnx_hw);
+ int aic_smac_msg_ind(struct rwnx_hw *rwnx_hw, struct rwnx_cmd *cmd,
+ 		     struct ipc_e2a_msg *msg);
+ int aic_smac_send_msg(struct rwnx_hw *rwnx_hw, u16 id, u16 dest_task,

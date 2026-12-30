@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+rustflags = [
+    "-C", "target-cpu=cortex-m4",
+    "-C", "link-arg=-Tlink.ld",     # fw/link.ld; cargo links from the package directory
+    "-C", "link-arg=--no-rosegment",
+]

@@ -1,0 +1,29 @@
+# Vendor blobs, vendor source checkouts, Ghidra projects, dumps, builds: fetched
+# or generated, never committed (see scripts/fetch-vendor.sh). Also here, and
+# never to be committed: what is yours alone. work/board/ (env, ssh_config, logs
+# of the board), work/secret/ (passwords, certificates).
+/work/
+# Notes and settings of your own, for people and tools.
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
+.env
+.env.*
+.envrc
+.direnv/
+/result
+# Keys, captures and logs, wherever they turn up.
+*.pem
+*.key
+*.pw
+*.pcap
+*.pcapng
+*.log
+__pycache__/
+# What patch and editors leave behind.
+*.orig
+*.rej
+*.swp
+*~
+.vscode/
+.idea/

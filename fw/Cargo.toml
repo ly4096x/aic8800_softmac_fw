@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "aicfw"
+version = "0.0.0"
+edition = "2021"
+description = "Firmware for the AIC8800D80 Wi-Fi chip (Cortex-M4F)"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "aicfw"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = true            # in the ELF only; the image is fw/mkimage.py's

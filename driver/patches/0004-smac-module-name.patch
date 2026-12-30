@@ -1,0 +1,44 @@
+diff -ruN a/aic8800_fdrv/aicwf_sdio.c b/aic8800_fdrv/aicwf_sdio.c
+--- a/aic8800_fdrv/aicwf_sdio.c
++++ b/aic8800_fdrv/aicwf_sdio.c
+@@ -1188,7 +1188,9 @@
+ 	{ },
+ };
+ 
++#ifndef CONFIG_AIC_SMAC	/* loaded by name: the vendor's module claims the same devices */
+ MODULE_DEVICE_TABLE(sdio, aicwf_sdmmc_ids);
++#endif
+ 
+ static const struct dev_pm_ops aicwf_sdio_pm_ops = {
+ 	SET_SYSTEM_SLEEP_PM_OPS(aicwf_sdio_suspend, aicwf_sdio_resume)
+diff -ruN a/aic8800_fdrv/Makefile b/aic8800_fdrv/Makefile
+--- a/aic8800_fdrv/Makefile
++++ b/aic8800_fdrv/Makefile
+@@ -9,6 +9,11 @@
+ CONFIG_COUNTRY_CODE = "00"
+ 
+ MODULE_NAME = aic8800_fdrv
++# SoftMAC: a module of another name, so that a system can have both (one of
++# them loaded at a time: they drive the same chip)
++ifeq ($(CONFIG_AIC_SMAC),y)
++MODULE_NAME = aic8800_smac
++endif
+ CONFIG_AIC8800_WLAN_SUPPORT = m
+ 
+ # Support of bootrom start
+diff -ruN a/aic8800_fdrv/rwnx_mod_params.c b/aic8800_fdrv/rwnx_mod_params.c
+--- a/aic8800_fdrv/rwnx_mod_params.c
++++ b/aic8800_fdrv/rwnx_mod_params.c
+@@ -56,7 +56,12 @@
+ 	COMMON_PARAM(mutx_on, true, true)
+ 	COMMON_PARAM(use_80, false, false)
+ /* false: use crda(iw reg set CN); true: drive self-management(wifi_test wlan0 country_set CN) */
++#ifdef CONFIG_AIC_SMAC
++	/* the kernel's rules, and the country of the access point */
++	COMMON_PARAM(custregd, false, false)
++#else
+ 	COMMON_PARAM(custregd, true, true)
++#endif
+ 	COMMON_PARAM(custchan, false, false)
+ 	COMMON_PARAM(roc_dur_max, 500, 500)
+ 	COMMON_PARAM(listen_itv, 0, 0)

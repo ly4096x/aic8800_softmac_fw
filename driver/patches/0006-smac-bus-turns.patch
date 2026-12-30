@@ -1,0 +1,86 @@
+diff -ruN a/aic8800_fdrv/aicwf_sdio.c b/aic8800_fdrv/aicwf_sdio.c
+--- a/aic8800_fdrv/aicwf_sdio.c
++++ b/aic8800_fdrv/aicwf_sdio.c
+@@ -352,6 +352,37 @@
+ }
+ 
+ 
++#ifdef CONFIG_AIC_SMAC
++/*
++ * What the chip has received is read by the MMC core's work item: normal
++ * priority, on the CPU that took the interrupt. The TX thread is a real-time
++ * one and gives the bus back only for as long as it takes to put the next
++ * packets together. On the same CPU the work item had its turn now and then
++ * only, and what had been received waited up to 100 ms in the chip, the
++ * acknowledgements of the traffic it held up among it. So the TX
++ * thread looks for received packets itself, between two writes; it sleeps
++ * where it waited for room in a loop; and whoever reads goes on until there is
++ * nothing left.
++ */
++/* So many reads in a row, and no more waiting for the RX thread: the rest is
++ * better kept in the chip, which stops the sender when it is full. */
++#define SMAC_BUS_READS		8
++
++static bool aicwf_sdio_rx_room(struct aic_sdio_dev *sdiodev)
++{
++	return atomic_read(&sdiodev->rx_priv->rx_cnt) < SMAC_BUS_READS;
++}
++
++static void aicwf_sdio_tx_look(struct aic_sdio_dev *sdiodev)
++{
++	if (sdiodev->bus_if->state == BUS_DOWN_ST || !aicwf_sdio_rx_room(sdiodev))
++		return;
++	sdio_claim_host(sdiodev->func);
++	aicwf_sdio_hal_irqhandler(sdiodev->func);
++	sdio_release_host(sdiodev->func);
++}
++#endif
++
+ int aicwf_sdio_flow_ctrl(struct aic_sdio_dev *sdiodev)
+ {
+     int ret = -1;
+@@ -383,7 +414,11 @@
+             }
+             count++;
+             if (count < 30)
++#ifdef CONFIG_AIC_SMAC
++                usleep_range(200, 400);
++#else
+                 udelay(200);
++#endif
+             else if(count < 40)
+                 msleep(2);
+             else
+@@ -2379,6 +2414,9 @@
+ #endif/* CONFIG_SDIO_ADMA */
+ 
+ 	aicwf_sdio_aggrbuf_reset(tx_priv);
++#ifdef CONFIG_AIC_SMAC
++	aicwf_sdio_tx_look(tx_priv->sdiodev);
++#endif
+ }
+ 
+ void aicwf_sdio_aggrbuf_reset(struct aicwf_tx_priv *tx_priv)
+@@ -2935,6 +2973,11 @@
+     sdiodev->chipid == PRODUCT_ID_AIC8800D80N||
+     sdiodev->chipid == PRODUCT_ID_AIC8800D80WN||
+     sdiodev->chipid == PRODUCT_ID_AIC8800D80X2) {
++#ifdef CONFIG_AIC_SMAC
++        int reads = 0;
++again:
++        pkt = NULL;
++#endif
+         do {
+             ret = aicwf_sdio_readb(sdiodev, sdiodev->sdio_reg.misc_int_status_reg, &intstatus);
+             if (!ret) {
+@@ -2995,6 +3038,10 @@
+         if(atomic_read(&sdiodev->rx_priv->rx_cnt) == 1){
+             complete(&bus_if->busrx_trgg);
+         }
++#ifdef CONFIG_AIC_SMAC
++        if (pkt && ++reads < SMAC_BUS_READS && aicwf_sdio_rx_room(sdiodev))
++            goto again;
++#endif
+     }
+ 
+     rwnx_wakeup_unlock(sdiodev->rwnx_hw->ws_irqrx);

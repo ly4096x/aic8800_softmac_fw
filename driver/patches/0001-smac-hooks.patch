@@ -1,0 +1,327 @@
+diff -ruN a/aic8800_fdrv/Makefile b/aic8800_fdrv/Makefile
+--- a/aic8800_fdrv/Makefile
++++ b/aic8800_fdrv/Makefile
+@@ -166,6 +166,11 @@
+ CONFIG_RWNX_DBG ?= y
+ CONFIG_DEBUG_FS ?= n
+ 
++# SoftMAC: mac80211 on top of this driver's bus, command and init layers
++# (aic_smac.c). The cfg80211 FullMAC interface is not registered then.
++CONFIG_AIC_SMAC ?= n
++ccflags-$(CONFIG_AIC_SMAC) += -DCONFIG_AIC_SMAC
++
+ obj-$(CONFIG_AIC8800_WLAN_SUPPORT) := $(MODULE_NAME).o
+ $(MODULE_NAME)-y := \
+ 	rwnx_msg_tx.o          \
+@@ -216,6 +221,7 @@
+ $(MODULE_NAME)-$(CONFIG_USB_SUPPORT)     += aicwf_txrxif.o
+ $(MODULE_NAME)-$(CONFIG_USB_SUPPORT)     += aicwf_usb.o
+ $(MODULE_NAME)-$(CONFIG_GKI)     += rwnx_gki.o
++$(MODULE_NAME)-$(CONFIG_AIC_SMAC) += aic_smac.o
+ 
+ 
+ 
+diff -ruN a/aic8800_fdrv/rwnx_defs.h b/aic8800_fdrv/rwnx_defs.h
+--- a/aic8800_fdrv/rwnx_defs.h
++++ b/aic8800_fdrv/rwnx_defs.h
+@@ -696,6 +696,10 @@
+ 	struct aic_usb_dev *usbdev;
+ #endif
+ 	struct wiphy *wiphy;
++#ifdef CONFIG_AIC_SMAC
++	struct ieee80211_hw *hw;	/* the mac80211 device this rwnx_hw is the priv of */
++	void *smac;			/* struct aic_smac, see aic_smac.c */
++#endif
+ 	struct list_head vifs;
+ 	struct rwnx_vif *vif_table[NX_VIRT_DEV_MAX + NX_REMOTE_STA_MAX]; /* indexed with fw id */
+ 	struct rwnx_sta sta_table[NX_REMOTE_STA_MAX + NX_VIRT_DEV_MAX];
+@@ -859,4 +863,21 @@
+ void rwnx_external_auth_enable(struct rwnx_vif *vif);
+ void rwnx_external_auth_disable(struct rwnx_vif *vif);
+ 
++#ifdef CONFIG_AIC_SMAC
++/* SoftMAC (aic_smac.c): mac80211 in place of this driver's cfg80211 half */
++#include <net/mac80211.h>
++struct rwnx_cmd;
++struct ipc_e2a_msg;
++struct ieee80211_hw *aic_smac_alloc_hw(void);
++int aic_smac_register(struct rwnx_hw *rwnx_hw, const u8 *mac_addr);
++void aic_smac_unregister(struct rwnx_hw *rwnx_hw);
++void aic_smac_rx(struct rwnx_hw *rwnx_hw, struct sk_buff *skb);
++void aic_smac_tx_cfm(struct rwnx_hw *rwnx_hw, u32 used_idx, u32 status);
++int aic_smac_msg_ind(struct rwnx_hw *rwnx_hw, struct rwnx_cmd *cmd,
++		     struct ipc_e2a_msg *msg);
++int aic_smac_send_msg(struct rwnx_hw *rwnx_hw, u16 id, u16 dest_task,
++		      const void *param, u16 len, int reqcfm, u16 cfm_id,
++		      void *cfm);
++#endif
++
+ #endif /* _RWNX_DEFS_H_ */
+diff -ruN a/aic8800_fdrv/rwnx_main.c b/aic8800_fdrv/rwnx_main.c
+--- a/aic8800_fdrv/rwnx_main.c
++++ b/aic8800_fdrv/rwnx_main.c
+@@ -6027,8 +6027,12 @@
+ #ifdef CONFIG_TEMP_COMP
+ 	struct mm_set_vendor_swconfig_cfm swconfig_cfm;
+ #endif
++#ifdef CONFIG_AIC_SMAC
++	struct ieee80211_hw *smac_hw;
++#endif
+ 	char fw_path[200];
+ 	(void)addr_str;
++	(void)vif;
+ 
+ 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+ 
+@@ -6042,7 +6046,13 @@
+ 
+ 	/* create a new wiphy for use with cfg80211 */
+     AICWFDBG(LOGINFO, "%s sizeof(struct rwnx_hw):%d \r\n", __func__, (int)sizeof(struct rwnx_hw));
++#ifdef CONFIG_AIC_SMAC
++	/* SoftMAC: the wiphy is mac80211's, rwnx_hw is the hw's private area */
++	smac_hw = aic_smac_alloc_hw();
++	wiphy = smac_hw ? smac_hw->wiphy : NULL;
++#else
+ 	wiphy = wiphy_new(&rwnx_cfg80211_ops, sizeof(struct rwnx_hw));
++#endif
+ 
+ 	if (!wiphy) {
+ 		dev_err(rwnx_platform_get_dev(rwnx_plat), "Failed to create new wiphy\n");
+@@ -6050,7 +6060,12 @@
+ 		goto err_out;
+ 	}
+ 
++#ifdef CONFIG_AIC_SMAC
++	rwnx_hw = smac_hw->priv;
++	rwnx_hw->hw = smac_hw;
++#else
+ 	rwnx_hw = wiphy_priv(wiphy);
++#endif
+ 	rwnx_hw->wiphy = wiphy;
+ 	rwnx_hw->plat = rwnx_plat;
+ 	rwnx_hw->dev = rwnx_platform_get_dev(rwnx_plat);
+@@ -6142,7 +6157,9 @@
+ 		goto err_cache;
+ 	}
+ 
++#ifndef CONFIG_AIC_SMAC
+ 	wiphy->mgmt_stypes = rwnx_default_mgmt_stypes;
++#endif
+ 	rwnx_hw->fwlog_en = feature.fwlog_en;
+ 
+ 
+@@ -6191,6 +6208,7 @@
+ 		}
+ 	}
+ 
++#ifndef CONFIG_AIC_SMAC	/* SoftMAC: mac80211 and aic_smac_register() set these */
+ 	wiphy->interface_modes =
+ 	BIT(NL80211_IFTYPE_STATION)     |
+ 	BIT(NL80211_IFTYPE_AP)          |
+@@ -6270,6 +6288,7 @@
+     wiphy->max_match_sets = SCAN_SSID_MAX;//16;
+     wiphy->max_sched_scan_ie_len = 2048;
+ #endif//CONFIG_SCHED_SCAN
++#endif /* !CONFIG_AIC_SMAC */
+ 
+ 	tasklet_init(&rwnx_hw->task, rwnx_task, (unsigned long)rwnx_hw);
+ 
+@@ -6345,9 +6364,13 @@
+ 		rwnx_limits_dfs[0].types = BIT(NL80211_IFTYPE_MONITOR);
+ 	}
+ 
++#ifdef CONFIG_AIC_SMAC
++	ret = aic_smac_register(rwnx_hw, init_conf.mac_addr);
++#else
+ 	aicwf_vendor_init(wiphy);
+ 
+ 	ret = wiphy_register(wiphy);
++#endif
+ 	if (ret) {
+ 		wiphy_err(wiphy, "Could not register wiphy device\n");
+ 		goto err_register_wiphy;
+@@ -6376,6 +6399,11 @@
+ 		goto err_debugfs;
+ 	}
+ #endif
++#ifdef CONFIG_AIC_SMAC
++	/* SoftMAC: interfaces are mac80211's; none of the FullMAC netdevs,
++	 * timers and helpers below exist */
++	return 0;
++#endif
+ 	rtnl_lock();
+ 
+ 	/* Add an initial station interface */
+@@ -6471,7 +6499,11 @@
+ 	rwnx_dbgfs_unregister(rwnx_hw);
+ err_debugfs:
+ #endif
++#ifdef CONFIG_AIC_SMAC
++	aic_smac_unregister(rwnx_hw);
++#else
+ 	wiphy_unregister(rwnx_hw->wiphy);
++#endif
+ err_register_wiphy:
+ err_lmac_reqs:
+ 	printk("err_lmac_reqs\n");
+@@ -6481,7 +6513,11 @@
+ 	kmem_cache_destroy(rwnx_hw->sw_txhdr_cache);
+ err_cache:
+     aicwf_wakeup_lock_deinit(rwnx_hw);
++#ifdef CONFIG_AIC_SMAC
++	ieee80211_free_hw(smac_hw);
++#else
+ 	wiphy_free(wiphy);
++#endif
+ err_out:
+ 	return ret;
+ }
+@@ -6496,6 +6532,16 @@
+ 
+ 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+ 
++#ifdef CONFIG_AIC_SMAC
++	/* SoftMAC: mac80211 goes first; it still talks to the firmware while
++	 * it takes its interfaces down. Our debugfs directory sits inside the
++	 * wiphy's, which unregistering removes with everything in it. */
++#ifdef CONFIG_DEBUG_FS
++	rwnx_dbgfs_unregister(rwnx_hw);
++#endif
++	aic_smac_unregister(rwnx_hw);
++#endif
++
+ #ifdef AICWF_USB_SUPPORT
+ 	if (rwnx_hw->usbdev->bus_if->state != BUS_DOWN_ST)
+ #else
+@@ -6507,7 +6553,7 @@
+ 	aicwf_nl_deinit();
+ #endif
+ 
+-#ifdef CONFIG_DYNAMIC_PWR
++#if defined(CONFIG_DYNAMIC_PWR) && !defined(CONFIG_AIC_SMAC)
+ 	if(timer_pending(&rwnx_hw->pwrloss_timer)){
+ 		del_timer_sync(&rwnx_hw->pwrloss_timer);}
+ 	cancel_work_sync(&rwnx_hw->pwrloss_work);
+@@ -6528,7 +6574,7 @@
+ 		}
+ 	}
+ 	spin_unlock_bh(&rwnx_hw->defrag_lock);
+-#ifdef CONFIG_DEBUG_FS
++#if defined(CONFIG_DEBUG_FS) && !defined(CONFIG_AIC_SMAC)
+ 	rwnx_dbgfs_unregister(rwnx_hw);
+ #endif
+ 	rwnx_hw->fwlog_en = 0;
+@@ -6545,8 +6591,10 @@
+ 	flush_workqueue(rwnx_hw->apmStaloss_wq);
+ 	destroy_workqueue(rwnx_hw->apmStaloss_wq);
+ 
++#ifndef CONFIG_AIC_SMAC
+ 	rwnx_wdev_unregister(rwnx_hw);
+ 	wiphy_unregister(rwnx_hw->wiphy);
++#endif
+ 	rwnx_radar_detection_deinit(&rwnx_hw->radar);
+ 	rwnx_platform_off(rwnx_hw, NULL);
+ 	kmem_cache_destroy(rwnx_hw->sw_txhdr_cache);
+@@ -6554,7 +6602,11 @@
+ 	tcp_ack_deinit(rwnx_hw);
+ #endif
+     aicwf_wakeup_lock_deinit(rwnx_hw);
++#ifdef CONFIG_AIC_SMAC
++	ieee80211_free_hw(rwnx_hw->hw);
++#else
+ 	wiphy_free(rwnx_hw->wiphy);
++#endif
+ }
+ 
+ static void aicsmac_driver_register(void)
+diff -ruN a/aic8800_fdrv/rwnx_msg_rx.c b/aic8800_fdrv/rwnx_msg_rx.c
+--- a/aic8800_fdrv/rwnx_msg_rx.c
++++ b/aic8800_fdrv/rwnx_msg_rx.c
+@@ -1583,6 +1583,14 @@
+ {
+ 	AICWFDBG(LOGDEBUG, "%s msg->id:0x%x \r\n", __func__, msg->id);
+ 
++#ifdef CONFIG_AIC_SMAC
++	/* SoftMAC: confirms still complete the waiting command; everything the
++	 * firmware indicates goes to one handler instead of the FullMAC ones,
++	 * which work on interfaces and stations that do not exist here. */
++	rwnx_hw->cmd_mgr->msgind(rwnx_hw->cmd_mgr, msg, aic_smac_msg_ind);
++	return;
++#endif
++
+ 	rwnx_hw->cmd_mgr->msgind(rwnx_hw->cmd_mgr, msg,
+ 							msg_hdlrs[MSG_T(msg->id)][MSG_I(msg->id)]);
+ }
+diff -ruN a/aic8800_fdrv/rwnx_msg_tx.c b/aic8800_fdrv/rwnx_msg_tx.c
+--- a/aic8800_fdrv/rwnx_msg_tx.c
++++ b/aic8800_fdrv/rwnx_msg_tx.c
+@@ -4930,3 +4930,23 @@
+ 	/* Send the MM_CFG_RSSI_REQ message to LMAC FW */
+ 	return rwnx_send_msg(rwnx_hw, req, 1, MM_CFG_RSSI_CFM, NULL);
+ }
++
++#ifdef CONFIG_AIC_SMAC
++/*
++ * SoftMAC: send a request aic_smac.c built itself (the LMAC-level messages
++ * this FullMAC driver has no sender for). With reqcfm the call sleeps until
++ * the confirm cfm_id arrives and copies its parameters to cfm.
++ */
++int aic_smac_send_msg(struct rwnx_hw *rwnx_hw, u16 id, u16 dest_task,
++		      const void *param, u16 len, int reqcfm, u16 cfm_id,
++		      void *cfm)
++{
++	void *p = rwnx_msg_zalloc(id, dest_task, DRV_TASK_ID, len);
++
++	if (!p)
++		return -ENOMEM;
++	if (len)
++		memcpy(p, param, len);
++	return rwnx_send_msg(rwnx_hw, p, reqcfm, cfm_id, cfm);
++}
++#endif
+diff -ruN a/aic8800_fdrv/rwnx_rx.c b/aic8800_fdrv/rwnx_rx.c
+--- a/aic8800_fdrv/rwnx_rx.c
++++ b/aic8800_fdrv/rwnx_rx.c
+@@ -2273,8 +2273,14 @@
+ 	struct rwnx_sta *cur_sta;
+ #endif
+ 
++#ifdef CONFIG_AIC_SMAC
++	/* SoftMAC: every received frame goes to mac80211 as it came */
++	aic_smac_rx(rwnx_hw, skb);
++	return 0;
++#endif
++
+ 	hw_rxhdr = (struct hw_rxhdr *)skb->data;
+-    
++
+ #ifdef AICWF_RX_REORDER
+ 	if (hw_rxhdr->is_monitor_vif) {
+ 		status = RX_STAT_MONITOR;
+diff -ruN a/aic8800_fdrv/sdio_host.c b/aic8800_fdrv/sdio_host.c
+--- a/aic8800_fdrv/sdio_host.c
++++ b/aic8800_fdrv/sdio_host.c
+@@ -12,6 +12,9 @@
+ #include "rwnx_tx.h"
+ #include "rwnx_platform.h"
+ #include "aicwf_debug.h"
++#ifdef CONFIG_AIC_SMAC
++#include "rwnx_defs.h"		/* aic_smac_tx_cfm() */
++#endif
+ 
+ /**
+  ****************************************************************************************
+@@ -78,6 +81,13 @@
+ 	struct sk_buff *skb = NULL;
+ 	struct rwnx_txhdr *txhdr;
+ 
++#ifdef CONFIG_AIC_SMAC
++	/* SoftMAC keeps its own frames in tx_host_id and takes them out under
++	 * its lock: the lookup below is unlocked and trusts the slot. */
++	aic_smac_tx_cfm(env->pthis, data[1], data[0]);
++	return;
++#endif
++
+ 	// TX confirmation descriptors have been received
+ 	// REG_SW_SET_PROFILING(env->pthis, SW_PROF_IRQ_E2A_TXCFM);
+ 	//while (1)
